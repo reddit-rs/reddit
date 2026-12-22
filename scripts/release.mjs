@@ -279,8 +279,33 @@ function smoke(target, binary) {
   }
 }
 
+/**
+ * Publishing uses npm trusted publishing (OIDC) from GitHub Actions. npm
+ * prefers an access token when one is present, so none is passed. Trusted
+ * publishing needs npm 11.5.1 or newer.
+ */
+function assertTrustedPublishing() {
+  assert.ok(
+    process.env.GITHUB_ACTIONS === "true" &&
+      process.env.ACTIONS_ID_TOKEN_REQUEST_URL,
+    "Publishing requires GitHub Actions OIDC (permissions: id-token: write)",
+  );
+  assert.ok(
+    !process.env.NODE_AUTH_TOKEN,
+    "Unset NODE_AUTH_TOKEN so npm uses trusted publishing",
+  );
+  const npmVersion = execFileSync(npmCommand, ["--version"], {
+    encoding: "utf8",
+  }).trim();
+  const [major, minor, patch] = npmVersion.split(".").map(Number);
+  assert.ok(
+    major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1))),
+    `npm ${npmVersion} lacks trusted publishing; need 11.5.1 or newer`,
+  );
+}
+
 function publish() {
-  assert.ok(process.env.NODE_AUTH_TOKEN, "NODE_AUTH_TOKEN is required");
+  assertTrustedPublishing();
   const directory = path.join(root, "dist/npm");
   // Publish native packages before the launcher; reruns verify existing integrity.
   for (const name of [
@@ -341,7 +366,8 @@ export function registryIntegrity(value) {
 }
 
 export async function verifyInstalledCli({
-  attempts = 12,
+  // Registry propagation of a new release can take several minutes.
+  attempts = 30,
   delayMs = 10000,
   run = spawnSync,
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

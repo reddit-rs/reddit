@@ -188,16 +188,17 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 24.22.0
-          registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v8.0.2
         with:
           name: installers
           path: dist
       - name: Restore executable permissions
         run: find dist/npm -type f \( -name reddit -o -name reddit.exe -o -name reddit.cjs \) -exec chmod 755 {} +
+      - name: Install npm with trusted publishing support
+        run: npm install --global npm@^11.5.1 --no-audit --no-fund
+      # Trusted publishing: the npm trusted publisher for each package must name
+      # this workflow file (release.yml) and reddit-rs/reddit.
       - name: Publish native packages, then the launcher
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/release.mjs publish
       - name: Test installation from npm
         run: node scripts/release.mjs verify-install
