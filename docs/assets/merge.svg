@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 260" width="760" height="260" role="img" aria-labelledby="t d">
+<title id="t">How repeated runs merge</title>
+<desc id="d">Fetched posts E, C and D come first with fresh data; archived posts B and A that are missing from the listing are kept after them.</desc>
+<style>
+text { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 13px; fill: #b5b5b5; }
+.t { font-size: 14px; font-weight: 600; fill: #fff; } .c { font: 600 14px ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; fill: #fff; text-anchor: middle; }
+.new rect { fill: #ff4500; } .upd rect { fill: #2f6fdb; } .old rect { fill: #444; }
+.m { animation: 8s ease-in-out infinite; }
+@keyframes m0 { 0%, 6% { transform: translate(0px, -150px); opacity: 0; } 7% { transform: translate(0px, -150px); opacity: 1; } 18%, 95% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes m1 { 0%, 13% { transform: translate(0px, -150px); opacity: 0; } 14% { transform: translate(0px, -150px); opacity: 1; } 25%, 95% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes m2 { 0%, 20% { transform: translate(0px, -150px); opacity: 0; } 21% { transform: translate(0px, -150px); opacity: 1; } 32%, 95% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes m3 { 0%, 27% { transform: translate(-120px, -80px); opacity: 0; } 28% { transform: translate(-120px, -80px); opacity: 1; } 39%, 95% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@keyframes m4 { 0%, 34% { transform: translate(-120px, -80px); opacity: 0; } 35% { transform: translate(-120px, -80px); opacity: 1; } 46%, 95% { transform: none; opacity: 1; } 100% { transform: none; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+<rect x=".5" y=".5" width="759" height="259" rx="12" fill="#141414" stroke="#333"/>
+<text class="t" x="24" y="46">Fetched listing</text><text x="24" y="64">newest data, listing order</text>
+<text class="t" x="24" y="116">Existing archive</text><text x="24" y="134">posts.json from earlier runs</text>
+<text class="t" x="24" y="196">Merged archive</text><text x="24" y="214">nothing is ever dropped</text>
+<g class="new"><rect x="240" y="30" width="52" height="40" rx="8"/><text class="c" x="266" y="55">E</text></g>
+<g class="upd"><rect x="300" y="30" width="52" height="40" rx="8"/><text class="c" x="326" y="55">C</text></g>
+<g class="new"><rect x="360" y="30" width="52" height="40" rx="8"/><text class="c" x="386" y="55">D</text></g>
+<g class="old"><rect x="240" y="100" width="52" height="40" rx="8"/><text class="c" x="266" y="125">C</text></g>
+<g class="old"><rect x="300" y="100" width="52" height="40" rx="8"/><text class="c" x="326" y="125">B</text></g>
+<g class="old"><rect x="360" y="100" width="52" height="40" rx="8"/><text class="c" x="386" y="125">A</text></g>
+<path d="M24 158h712" stroke="#2a2a2a"/>
+<g class="m" style="animation-name: m0"><g class="new"><rect x="240" y="180" width="52" height="40" rx="8"/><text class="c" x="266" y="205">E</text></g></g>
+<g class="m" style="animation-name: m1"><g class="upd"><rect x="300" y="180" width="52" height="40" rx="8"/><text class="c" x="326" y="205">C</text></g></g>
+<g class="m" style="animation-name: m2"><g class="new"><rect x="360" y="180" width="52" height="40" rx="8"/><text class="c" x="386" y="205">D</text></g></g>
+<g class="m" style="animation-name: m3"><g class="old"><rect x="420" y="180" width="52" height="40" rx="8"/><text class="c" x="446" y="205">B</text></g></g>
+<g class="m" style="animation-name: m4"><g class="old"><rect x="480" y="180" width="52" height="40" rx="8"/><text class="c" x="506" y="205">A</text></g></g>
+<g class="new"><rect x="584" y="36" width="16" height="16" rx="4"/><text x="610" y="49">new post</text></g>
+<g class="upd"><rect x="584" y="66" width="16" height="16" rx="4"/><text x="610" y="79">updated in place</text></g>
+<g class="old"><rect x="584" y="96" width="16" height="16" rx="4"/><text x="610" y="109">kept from archive</text></g>
+</svg>

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 210" width="900" height="210" role="img" aria-labelledby="t d">
+<title id="t">How an archive run works</title>
+<desc id="d">Six steps with the file each one writes: fetch writes raw.json, merge writes posts.json, select writes manifest.json, download and transform write media files, view writes index.html.</desc>
+<style>
+text { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; text-anchor: middle; }
+.h { font-size: 16px; font-weight: 600; fill: #fff; } .s { font-size: 12px; fill: #b5b5b5; }
+.f { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; fill: #ff8a5c; } .n { font-size: 12px; font-weight: 700; fill: #fff; }
+.box { fill: #1e1e1e; stroke: #3a3a3a; animation: glow 6s infinite; }
+.flow { stroke: #ff4500; stroke-width: 2; stroke-dasharray: 5 5; animation: flow .8s linear infinite; }
+.out { stroke: #555; stroke-dasharray: 2 4; }
+@keyframes flow { to { stroke-dashoffset: -10; } }
+@keyframes glow { 0%, 18%, 100% { stroke: #3a3a3a; } 6%, 12% { stroke: #ff4500; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+<rect x=".5" y=".5" width="899" height="209" rx="12" fill="#141414" stroke="#333"/>
+<path class="flow" d="M151 78h14"/>
+<rect class="box" style="animation-delay: 0s" x="20" y="36" width="130" height="84" rx="10"/>
+<circle cx="85" cy="36" r="11" fill="#ff4500"/><text class="n" x="85" y="40">1</text>
+<text class="h" x="85" y="76">Fetch</text><text class="s" x="85" y="98">listing pages</text>
+<path class="out" d="M85 122v34"/><text class="f" x="85" y="176">raw.json</text>
+<path class="flow" d="M297 78h14"/>
+<rect class="box" style="animation-delay: 1s" x="166" y="36" width="130" height="84" rx="10"/>
+<circle cx="231" cy="36" r="11" fill="#ff4500"/><text class="n" x="231" y="40">2</text>
+<text class="h" x="231" y="76">Merge</text><text class="s" x="231" y="98">with earlier runs</text>
+<path class="out" d="M231 122v34"/><text class="f" x="231" y="176">posts.json</text>
+<path class="flow" d="M443 78h14"/>
+<rect class="box" style="animation-delay: 2s" x="312" y="36" width="130" height="84" rx="10"/>
+<circle cx="377" cy="36" r="11" fill="#ff4500"/><text class="n" x="377" y="40">3</text>
+<text class="h" x="377" y="76">Select</text><text class="s" x="377" y="98">formats, sizes</text>
+<path class="out" d="M377 122v34"/><text class="f" x="377" y="176">manifest.json</text>
+<path class="flow" d="M589 78h14"/>
+<rect class="box" style="animation-delay: 3s" x="458" y="36" width="130" height="84" rx="10"/>
+<circle cx="523" cy="36" r="11" fill="#ff4500"/><text class="n" x="523" y="40">4</text>
+<text class="h" x="523" y="76">Download</text><text class="s" x="523" y="98">8 in parallel</text>
+<path class="out" d="M523 122v34"/><text class="f" x="523" y="176">media/</text>
+<path class="flow" d="M735 78h14"/>
+<rect class="box" style="animation-delay: 4s" x="604" y="36" width="130" height="84" rx="10"/>
+<circle cx="669" cy="36" r="11" fill="#ff4500"/><text class="n" x="669" y="40">5</text>
+<text class="h" x="669" y="76">Transform</text><text class="s" x="669" y="98">convert, resize</text>
+<path class="out" d="M669 122v34"/><text class="f" x="669" y="176">media/</text>
+<rect class="box" style="animation-delay: 5s" x="750" y="36" width="130" height="84" rx="10"/>
+<circle cx="815" cy="36" r="11" fill="#ff4500"/><text class="n" x="815" y="40">6</text>
+<text class="h" x="815" y="76">View</text><text class="s" x="815" y="98">offline HTML</text>
+<path class="out" d="M815 122v34"/><text class="f" x="815" y="176">index.html</text>
+</svg>

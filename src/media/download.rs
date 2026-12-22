@@ -4,20 +4,24 @@
 //! again. New files are written atomically, so an interrupted run cannot
 //! leave a truncated file that a later run would mistake for cached content.
 
+use super::manifest::ManifestItem;
+use super::transform::{self, Applied, TransformOptions};
 use crate::archive::write_atomic;
-use crate::http;
-use crate::models::{ManifestItem, MediaFormat};
-use crate::transform::{self, Applied, TransformOptions};
-use anyhow::{Context, Result, anyhow, bail};
+use crate::error::{Error, Result};
+use crate::http::{self, Failure, REDDIT_ORIGIN};
+use crate::models::MediaFormat;
+use log::{debug, info, warn};
+use std::num::NonZeroUsize;
 use std::ops::AddAssign;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-use wreq::StatusCode;
 use wreq::header::{ACCEPT, CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, REFERER};
 
+/// Log progress after this many finished downloads.
+const PROGRESS_INTERVAL: usize = 25;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Media statistics of a run.
@@ -56,9 +60,10 @@ pub(crate) struct Downloader {
     http: wreq::Client,
     headers: HeaderMap,
     transforms: TransformOptions,
-    concurrency: usize,
+    concurrency: NonZeroUsize,
 }
 
+#[derive(Default)]
 struct Saved {
     converted: bool,
     resized: bool,
@@ -70,11 +75,10 @@ impl Downloader {
         http: wreq::Client,
         cookie: Option<HeaderValue>,
         transforms: TransformOptions,
-        concurrency: usize,
+        concurrency: NonZeroUsize,
     ) -> Self {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
-        headers.insert(REFERER, HeaderValue::from_static("https://www.reddit.com/"));
         if let Some(cookie) = cookie {
             headers.insert(COOKIE, cookie);
         }
@@ -82,7 +86,7 @@ impl Downloader {
             http,
             headers,
             transforms,
-            concurrency: concurrency.max(1),
+            concurrency,
         }
     }
 
@@ -103,14 +107,14 @@ impl Downloader {
         if pending.is_empty() {
             return report;
         }
-        println!(
+        info!(
             "media: {} cached, {} to download",
             report.cached,
             pending.len()
         );
 
         let this = Arc::new(self);
-        let permits = Arc::new(Semaphore::new(this.concurrency));
+        let permits = Arc::new(Semaphore::new(this.concurrency.get()));
         let mut tasks = JoinSet::new();
         for item in pending {
             let (this, permits, dir) = (this.clone(), permits.clone(), archive_dir.to_owned());
@@ -136,15 +140,15 @@ impl Downloader {
                 }
                 Ok((item, Err(e))) => {
                     report.failed += 1;
-                    eprintln!("  failed {}: {e:#}", item.web_path());
+                    warn!("{} not saved: {}", item.web_path(), e.chain());
                 }
                 Err(e) => {
                     report.failed += 1;
-                    eprintln!("  download task failed: {e}");
+                    warn!("download task failed: {e}");
                 }
             }
-            if done % 25 == 0 || done == todo {
-                println!("  [{done}/{todo}] media processed");
+            if done % PROGRESS_INTERVAL == 0 || done == todo {
+                info!("media: {done}/{todo} processed");
             }
         }
         report
@@ -152,18 +156,14 @@ impl Downloader {
 
     /// Try the item's URL, then its fallback.
     async fn fetch(&self, item: &ManifestItem, archive_dir: &Path) -> Result<Saved> {
-        let path = archive_dir.join(item.path());
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let mut last_error = anyhow!("no URL");
-        for url in std::iter::once(&item.url).chain(&item.fallback) {
-            match self.fetch_url(item, url).await {
-                Ok(data) => return self.save(item, data, &path).await,
-                Err(e) => last_error = e.context(url.clone()),
+        let data = match (self.fetch_url(item, &item.url).await, &item.fallback) {
+            (Err(error), Some(fallback)) => {
+                debug!("{}; trying the fallback", error.chain());
+                self.fetch_url(item, fallback).await?
             }
-        }
-        Err(last_error)
+            (result, _) => result?,
+        };
+        self.save(item, data, &archive_dir.join(item.path())).await
     }
 
     /// Body of `url`, retrying transient failures. Permanent failures and
@@ -173,56 +173,24 @@ impl Downloader {
         if !http::is_secure_reddit_url(url) {
             headers.remove(COOKIE);
         }
-        let mut last_error = anyhow!("no request made");
-        let mut wait = Duration::ZERO;
-        for attempt in 0..http::ATTEMPTS {
-            tokio::time::sleep(wait).await;
-            wait = http::backoff(attempt);
-            let response = match self
-                .http
+        let request = || {
+            self.http
                 .get(url)
                 .headers(headers.clone())
+                .header(REFERER, format!("{REDDIT_ORIGIN}/"))
                 .timeout(REQUEST_TIMEOUT)
-                .send()
-                .await
-            {
-                Ok(response) => response,
-                Err(e) => {
-                    last_error = anyhow!("network error: {e}");
-                    continue;
-                }
-            };
-            let status = response.status();
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                wait = http::rate_limit_wait(response.headers(), attempt);
-                println!("  media rate limited, waiting up to {}s", wait.as_secs());
-                last_error = anyhow!("HTTP 429");
-                continue;
+        };
+        http::fetch(url, request, |payload| {
+            if payload.body.is_empty() {
+                return Err(Failure::Permanent(Error::EmptyResponse));
             }
-            if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT {
-                last_error = anyhow!("HTTP {status}");
-                continue;
-            }
-            if !status.is_success() {
-                bail!("HTTP {status}");
-            }
-            let declared = response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(MediaFormat::from_mime);
-            let data = match response.bytes().await {
-                Ok(data) if data.is_empty() => bail!("empty response"),
-                Ok(data) => data.to_vec(),
-                Err(e) => {
-                    last_error = anyhow!("interrupted download: {e}");
-                    continue;
-                }
-            };
-            self.check_format(item, transform::sniff(&data).or(declared))?;
-            return Ok(data);
-        }
-        Err(last_error)
+            let format = transform::sniff(&payload.body).or_else(|| declared(&payload.headers));
+            self.check_format(item, format)
+                .map_err(Failure::Permanent)?;
+            Ok(payload.body)
+        })
+        .await
+        .map_err(|error| error.for_url(url))
     }
 
     /// Never store content under a file name of another format (e.g. a JPEG
@@ -232,44 +200,43 @@ impl Downloader {
             return Ok(());
         };
         let converting = self.transforms.convert.is_some() && self.transforms.applies_to(item);
-        let acceptable = if converting {
-            actual.is_static_image()
+        if actual == expected || (converting && actual.is_static_image()) {
+            Ok(())
         } else {
-            actual == expected
-        };
-        if !acceptable {
-            bail!("server sent {actual}, expected {expected}");
+            Err(Error::FormatMismatch { expected, actual })
         }
-        Ok(())
     }
 
     async fn save(&self, item: &ManifestItem, data: Vec<u8>, path: &Path) -> Result<Saved> {
         let (item, transforms) = (item.clone(), self.transforms);
+        // A panic resurfaces in the download task, which reports it.
         let (data, applied) = tokio::task::spawn_blocking(move || {
             let applied = transform::apply(&data, &item, &transforms);
             (data, applied)
         })
         .await
-        .context("transform task failed")?;
-        let saved = match applied.context("cannot transform image")? {
-            Applied::Unchanged => {
-                write_atomic(path, &data).await?;
-                Saved {
-                    converted: false,
-                    resized: false,
-                }
-            }
+        .expect("image transform panicked");
+        let (bytes, saved) = match applied? {
+            Applied::Unchanged => (data, Saved::default()),
             Applied::Transformed {
                 bytes,
                 converted,
                 resized,
-            } => {
-                write_atomic(path, &bytes).await?;
-                Saved { converted, resized }
-            }
+            } => (bytes, Saved { converted, resized }),
         };
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(Error::io("create", parent))?;
+        }
+        write_atomic(path, &bytes).await?;
         Ok(saved)
     }
+}
+
+/// Format announced by `Content-Type`.
+fn declared(headers: &HeaderMap) -> Option<MediaFormat> {
+    MediaFormat::from_mime(headers.get(CONTENT_TYPE)?.to_str().ok()?)
 }
 
 /// A non-empty regular file counts as archived.

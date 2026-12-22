@@ -1,9 +1,10 @@
-use anyhow::{Result, bail};
+//! Command-line arguments and their translation into library configs.
+
 use chrono::NaiveDate;
 use clap::Parser;
 use reddit::{
-    Config, ConvertFormat, Cookies, MediaFormat, MediaReport, PostsMode, Selection, Size, Sort,
-    Summary, TimeFilter, TransformOptions,
+    Config, ConvertFormat, Cookies, JpegQuality, MediaFormat, PostsMode, Result, Selection, Size,
+    Sort, TimeFilter, TransformOptions,
 };
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -22,7 +23,7 @@ reddit pics --offline --cookies cookies.txt\n  \
 reddit pics rust --posts 0 --offline --cookies cookies.txt\n  \
 reddit gifs --formats gif --cookies cookies.txt"
 )]
-struct Cli {
+pub struct Cli {
     /// Subreddits or users: name, r/name, u/name or a Reddit URL
     #[arg(value_name = "SUBREDDIT_OR_URL", required = true)]
     targets: Vec<String>,
@@ -91,8 +92,8 @@ struct Cli {
     convert: Option<ConvertFormat>,
 
     /// JPEG quality for converted or resized stills
-    #[arg(long, default_value_t = 85, value_parser = clap::value_parser!(u8).range(1..=100), value_name = "1-100")]
-    quality: u8,
+    #[arg(long, default_value_t, value_name = "1-100")]
+    quality: JpegQuality,
 
     /// Skip the subreddit icon and banner
     #[arg(long)]
@@ -125,7 +126,7 @@ impl Cli {
     }
 
     /// One config per target; explicit flags win over URL hints.
-    fn configs(&self) -> Result<Vec<Config>> {
+    pub fn configs(&self) -> Result<Vec<Config>> {
         // Fail on typos and unreadable cookies before any network request.
         let cookies = self
             .cookies
@@ -168,61 +169,6 @@ impl Cli {
             })
             .collect()
     }
-}
-
-fn print_summary(summaries: &[Summary]) {
-    let posts: usize = summaries.iter().map(|s| s.posts).sum();
-    let new: usize = summaries.iter().map(|s| s.posts_new).sum();
-    let mut media = MediaReport::default();
-    for summary in summaries {
-        media += summary.media;
-    }
-    let notes: Vec<String> = [
-        (media.converted, "converted"),
-        (media.resized, "resized"),
-        (media.skipped, "skipped as too small"),
-    ]
-    .into_iter()
-    .filter(|(count, _)| *count > 0)
-    .map(|(count, label)| format!("{count} {label}"))
-    .collect();
-    let notes = if notes.is_empty() {
-        String::new()
-    } else {
-        format!(" [{}]", notes.join(", "))
-    };
-    println!(
-        "\ndone: {posts} posts ({new} new) | media: {} downloaded, {} cached, {} failed{notes}",
-        media.downloaded, media.cached, media.failed
-    );
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
-    let configs = cli.configs()?;
-    let count = configs.len();
-    let mut summaries = Vec::with_capacity(count);
-    let mut failures = Vec::new();
-
-    for (i, config) in configs.iter().enumerate() {
-        if count > 1 {
-            println!("\n=== {} ({}/{count}) ===", config.target, i + 1);
-        }
-        match reddit::run(config).await {
-            Ok(summary) => summaries.push(summary),
-            Err(e) => failures.push(format!("{}: {e:#}", config.target)),
-        }
-    }
-
-    print_summary(&summaries);
-    for failure in &failures {
-        eprintln!("error: {failure}");
-    }
-    if !failures.is_empty() {
-        bail!("{} of {count} archive(s) failed", failures.len());
-    }
-    Ok(())
 }
 
 #[cfg(test)]

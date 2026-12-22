@@ -5,35 +5,27 @@
 //! never touched, nor are videos or subreddit art. Images that already match
 //! are stored byte-for-byte.
 
-use crate::models::{ConvertFormat, ManifestItem, MediaFormat, Size};
-use anyhow::{Context, Result, bail};
+use super::manifest::ManifestItem;
+use crate::error::{Error, Result};
+use crate::models::{ConvertFormat, JpegQuality, MediaFormat, Size};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{
-    DynamicImage, ExtendedColorType, ImageDecoder, ImageFormat, ImageReader, Rgb, RgbImage,
+    DynamicImage, ExtendedColorType, ImageDecoder, ImageError, ImageFormat, ImageReader, Rgb,
+    RgbImage,
 };
 use std::io::Cursor;
 
 /// Transform settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransformOptions {
     /// Downscale stills so neither side exceeds this box.
     pub max_size: Option<Size>,
     /// Re-encode JPEG/PNG/BMP stills in this format.
     pub convert: Option<ConvertFormat>,
-    /// JPEG quality, 1-100.
-    pub quality: u8,
-}
-
-impl Default for TransformOptions {
-    fn default() -> Self {
-        Self {
-            max_size: None,
-            convert: None,
-            quality: 85,
-        }
-    }
+    /// JPEG quality of rewritten stills.
+    pub quality: JpegQuality,
 }
 
 impl TransformOptions {
@@ -43,9 +35,7 @@ impl TransformOptions {
 
     /// Whether `item` is a still these options may rewrite.
     pub(crate) fn applies_to(&self, item: &ManifestItem) -> bool {
-        !self.is_noop()
-            && item.kind.is_post_still()
-            && item.format.is_some_and(MediaFormat::is_static_image)
+        !self.is_noop() && item.is_static_still()
     }
 }
 
@@ -78,20 +68,18 @@ pub(crate) fn apply(data: &[u8], item: &ManifestItem, opts: &TransformOptions) -
     if !opts.applies_to(item) {
         return Ok(Applied::Unchanged);
     }
-    let actual = sniff(data).context("downloaded data is not a supported image")?;
-    if !actual.is_static_image() {
-        bail!("server sent {actual}, which cannot be converted");
-    }
-
-    let reader = ImageReader::with_format(Cursor::new(data), image_format(actual));
-    let (width, height) = reader.into_dimensions().context("cannot read image size")?;
+    let actual = sniff(data).ok_or(Error::UnsupportedImage)?;
+    let codec = static_codec(actual)?;
+    let (width, height) = ImageReader::with_format(Cursor::new(data), codec)
+        .into_dimensions()
+        .map_err(image_error)?;
     let target = opts.convert.map_or(actual, MediaFormat::from);
     let resize_to = opts.max_size.and_then(|max| scale_down(width, height, max));
     if target == actual && resize_to.is_none() {
         return Ok(Applied::Unchanged);
     }
 
-    let mut image = decode(data, actual)?;
+    let mut image = decode(data, codec).map_err(image_error)?;
     if let Some((w, h)) = resize_to {
         image = image.resize_exact(w, h, FilterType::Lanczos3);
     }
@@ -102,12 +90,20 @@ pub(crate) fn apply(data: &[u8], item: &ManifestItem, opts: &TransformOptions) -
     })
 }
 
-fn image_format(format: MediaFormat) -> ImageFormat {
+/// Codec of a [static](MediaFormat::is_static_image) format.
+fn static_codec(format: MediaFormat) -> Result<ImageFormat> {
     match format {
-        MediaFormat::Png => ImageFormat::Png,
-        MediaFormat::Bmp => ImageFormat::Bmp,
-        _ => ImageFormat::Jpeg,
+        MediaFormat::Jpg => Ok(ImageFormat::Jpeg),
+        MediaFormat::Png => Ok(ImageFormat::Png),
+        MediaFormat::Bmp => Ok(ImageFormat::Bmp),
+        MediaFormat::Gif | MediaFormat::Webp | MediaFormat::Mp4 | MediaFormat::Webm => {
+            Err(Error::UnsupportedImage)
+        }
     }
+}
+
+fn image_error(error: ImageError) -> Error {
+    Error::Image(Box::new(error))
 }
 
 /// Size after fitting `w`x`h` into `max`; `None` when it already fits.
@@ -125,34 +121,30 @@ fn scale_down(w: u32, h: u32, max: Size) -> Option<(u32, u32)> {
 }
 
 /// Decode, applying EXIF orientation so re-encoded photos stay upright.
-fn decode(data: &[u8], format: MediaFormat) -> Result<DynamicImage> {
-    let mut decoder = ImageReader::with_format(Cursor::new(data), image_format(format))
-        .into_decoder()
-        .context("cannot decode image")?;
+fn decode(data: &[u8], codec: ImageFormat) -> Result<DynamicImage, ImageError> {
+    let mut decoder = ImageReader::with_format(Cursor::new(data), codec).into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder).context("cannot decode image")?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
     Ok(image)
 }
 
 /// Encode as `target`; JPEG has no alpha, so transparency becomes white.
-fn encode(image: &DynamicImage, target: MediaFormat, quality: u8) -> Result<Vec<u8>> {
+fn encode(image: &DynamicImage, target: MediaFormat, quality: JpegQuality) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    match target {
-        MediaFormat::Jpg => {
+    match static_codec(target)? {
+        ImageFormat::Jpeg => {
             let rgb = flatten_on_white(image);
-            JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100))
-                .encode(&rgb, rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
-                .context("cannot encode JPEG")?;
+            JpegEncoder::new_with_quality(&mut out, quality.get()).encode(
+                &rgb,
+                rgb.width(),
+                rgb.height(),
+                ExtendedColorType::Rgb8,
+            )
         }
-        MediaFormat::Png => image
-            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
-            .context("cannot encode PNG")?,
-        MediaFormat::Bmp => image
-            .write_to(&mut Cursor::new(&mut out), ImageFormat::Bmp)
-            .context("cannot encode BMP")?,
-        other => bail!("cannot encode {other}"),
+        codec => image.write_to(&mut Cursor::new(&mut out), codec),
     }
+    .map_err(image_error)?;
     Ok(out)
 }
 
@@ -169,7 +161,7 @@ fn flatten_on_white(image: &DynamicImage) -> RgbImage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::AssetKind;
+    use crate::media::AssetKind;
     use image::{Rgba, RgbaImage};
 
     fn item(kind: AssetKind, format: MediaFormat) -> ManifestItem {
@@ -206,7 +198,7 @@ mod tests {
         TransformOptions {
             convert,
             max_size: max_size.and_then(|(w, h)| Size::new(w, h)),
-            quality: 85,
+            quality: JpegQuality::default(),
         }
     }
 

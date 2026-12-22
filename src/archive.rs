@@ -11,17 +11,20 @@
 //!   media/          downloaded files
 //! ```
 
+use crate::error::{Error, Result};
+use crate::media::manifest::{ICON_STEM, MEDIA_DIR};
 use crate::models::{Post, Sort, SubredditInfo, TimeFilter};
-use anyhow::{Context, Result};
+use crate::target::Target;
+use log::warn;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub const POSTS_FILE: &str = "posts.json";
-pub const ABOUT_FILE: &str = "about.json";
-pub const RAW_FILE: &str = "raw.json";
-pub const MANIFEST_FILE: &str = "manifest.json";
-pub const INDEX_FILE: &str = "index.html";
+pub(crate) const POSTS_FILE: &str = "posts.json";
+pub(crate) const ABOUT_FILE: &str = "about.json";
+pub(crate) const RAW_FILE: &str = "raw.json";
+pub(crate) const MANIFEST_FILE: &str = "manifest.json";
+pub(crate) const INDEX_FILE: &str = "index.html";
 
 /// `posts.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -61,11 +64,12 @@ pub(crate) async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if result.is_err() {
         let _ = tokio::fs::remove_file(&temporary).await;
     }
-    result.with_context(|| format!("cannot write {}", path.display()))
+    result.map_err(Error::io("write", path))
 }
 
 pub(crate) async fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
-    write_atomic(path, &serde_json::to_vec_pretty(value)?).await
+    let bytes = serde_json::to_vec_pretty(value).expect("archive documents are serializable");
+    write_atomic(path, &bytes).await
 }
 
 /// `None` when the file is missing.
@@ -73,10 +77,22 @@ async fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T
     match tokio::fs::read(path).await {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
-            .with_context(|| format!("cannot parse {}", path.display())),
+            .map_err(|source| Error::Parse {
+                path: path.to_owned(),
+                source,
+            }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        Err(e) => Err(Error::io("read", path)(e)),
     }
+}
+
+/// Like [`read_json`], for documents whose loss is only worth a warning.
+async fn read_optional<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    read_json(path)
+        .await
+        .inspect_err(|e| warn!("{}", e.chain()))
+        .ok()
+        .flatten()
 }
 
 /// Posts saved by previous runs. An unreadable file is an error rather than
@@ -86,27 +102,40 @@ pub(crate) async fn load_posts(dir: &Path) -> Result<Vec<Post>> {
     Ok(file.map(|f| f.posts).unwrap_or_default())
 }
 
+/// Result of [`merge_posts`].
+pub(crate) struct Merged {
+    pub posts: Vec<Post>,
+    /// Posts that were not archived before.
+    pub added: usize,
+}
+
 /// Merge a fresh listing into the archive: fetched posts keep their (newer)
 /// data and listing order; previously archived posts follow, newest first.
 /// Duplicates and posts without an id are dropped.
-pub(crate) fn merge_posts(fetched: Vec<Post>, previous: Vec<Post>) -> Vec<Post> {
+pub(crate) fn merge_posts(fetched: Vec<Post>, previous: Vec<Post>) -> Merged {
+    let known: HashSet<String> = previous.iter().map(|post| post.id.clone()).collect();
     let mut seen = HashSet::new();
     let mut keep = |post: &Post| !post.id.is_empty() && seen.insert(post.id.clone());
 
-    let mut merged: Vec<Post> = fetched.into_iter().filter(&mut keep).collect();
+    let mut posts: Vec<Post> = fetched.into_iter().filter(&mut keep).collect();
+    let added = posts
+        .iter()
+        .filter(|post| !known.contains(&post.id))
+        .count();
     let mut older: Vec<Post> = previous.into_iter().filter(&mut keep).collect();
     older.sort_by(|a, b| {
         b.created_utc
             .cmp(&a.created_utc)
             .then_with(|| a.id.cmp(&b.id))
     });
-    merged.extend(older);
-    merged
+    posts.extend(older);
+    Merged { posts, added }
 }
 
 /// One archive directory shown on the hub page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArchiveEntry {
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ArchiveEntry {
     /// Directory under the output root (`r_funny`).
     pub dir: String,
     /// Listing name (`r/funny`, `u/spez`).
@@ -123,58 +152,57 @@ pub struct ArchiveEntry {
     pub viewer: bool,
 }
 
-/// Describe every `r_*` / `u_*` archive under `root`, sorted by directory.
-/// Unreadable archives are listed with whatever metadata is available.
-pub(crate) async fn scan(root: &Path) -> Result<Vec<ArchiveEntry>> {
-    let mut entries = Vec::new();
-    let mut dir = tokio::fs::read_dir(root)
-        .await
-        .with_context(|| format!("cannot list {}", root.display()))?;
-    while let Some(entry) = dir.next_entry().await? {
-        if !entry.file_type().await?.is_dir() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some((prefix, rest)) = name.split_once('_') else {
-            continue;
-        };
-        if !matches!(prefix, "r" | "u") || rest.is_empty() {
-            continue;
-        }
-
-        let path = entry.path();
-        let posts: Option<PostsFile> = read_json(&path.join(POSTS_FILE)).await.ok().flatten();
-        let about: Option<AboutFile> = read_json(&path.join(ABOUT_FILE)).await.ok().flatten();
-        let about = about.map(|a| a.about);
-        entries.push(ArchiveEntry {
-            display: posts
-                .as_ref()
-                .map_or_else(|| format!("{prefix}/{rest}"), |p| p.target.clone()),
-            title: about.as_ref().and_then(|a| a.title.clone()),
-            icon: local_icon(&path.join("media"))
+impl ArchiveEntry {
+    /// Describe the archive of `target` at `path`. Unreadable documents only
+    /// cost their metadata.
+    async fn read(target: &Target, path: &Path) -> Self {
+        let posts: Option<PostsFile> = read_optional(&path.join(POSTS_FILE)).await;
+        let about: Option<AboutFile> = read_optional(&path.join(ABOUT_FILE)).await;
+        let about = about.map(|file| file.about).unwrap_or_default();
+        let dir = target.dir_name();
+        Self {
+            display: target.to_string(),
+            title: about.title,
+            icon: local_icon(&path.join(MEDIA_DIR))
                 .await
-                .map(|file| format!("{name}/media/{file}")),
-            icon_remote: about.as_ref().and_then(|a| a.icon.clone()),
-            posts: posts.as_ref().map_or(0, |p| p.posts.len()),
-            fetched_at: posts.map(|p| p.fetched_at),
-            over_18: about.is_some_and(|a| a.over_18),
+                .map(|file| format!("{dir}/{MEDIA_DIR}/{file}")),
+            icon_remote: about.icon,
+            posts: posts.as_ref().map_or(0, |file| file.posts.len()),
+            fetched_at: posts.map(|file| file.fetched_at),
+            over_18: about.over_18,
             viewer: tokio::fs::try_exists(path.join(INDEX_FILE))
                 .await
                 .unwrap_or(false),
-            dir: name,
-        });
+            dir,
+        }
+    }
+}
+
+/// Describe every archive directory under `root`, sorted by name.
+pub(crate) async fn scan(root: &Path) -> Result<Vec<ArchiveEntry>> {
+    let list_error = || Error::io("list", root);
+    let mut entries = Vec::new();
+    let mut dir = tokio::fs::read_dir(root).await.map_err(list_error())?;
+    while let Some(entry) = dir.next_entry().await.map_err(list_error())? {
+        let Some(target) = Target::from_dir_name(&entry.file_name().to_string_lossy()) else {
+            continue;
+        };
+        if entry.file_type().await.map_err(list_error())?.is_dir() {
+            entries.push(ArchiveEntry::read(&target, &entry.path()).await);
+        }
     }
     entries.sort_by(|a, b| a.dir.cmp(&b.dir));
     Ok(entries)
 }
 
-/// File name of `media/subreddit_icon.*`, if downloaded.
+/// File name of the downloaded subreddit icon, whatever its format.
 async fn local_icon(media: &Path) -> Option<String> {
     let mut dir = tokio::fs::read_dir(media).await.ok()?;
     while let Ok(Some(entry)) = dir.next_entry().await {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("subreddit_icon.") {
-            return Some(name);
+        let name = entry.file_name();
+        // Leftover `.part` files have a different stem.
+        if Path::new(&name).file_stem() == Some(ICON_STEM.as_ref()) {
+            return Some(name.to_string_lossy().into_owned());
         }
     }
     None
@@ -203,6 +231,8 @@ mod tests {
             vec![post("b", 20), post("c", 30)],
             vec![post("a", 10), post("b", 5), post("d", 40)],
         );
+        assert_eq!(merged.added, 1, "only c is new");
+        let merged = merged.posts;
         assert_eq!(ids(&merged), ["b", "c", "d", "a"]);
         assert_eq!(merged[0].created_utc, 20, "the fresh copy wins");
     }
@@ -212,7 +242,8 @@ mod tests {
         let merged = merge_posts(
             vec![post("", 1), post("a", 2), post("a", 3)],
             vec![post("a", 4), post("", 5)],
-        );
+        )
+        .posts;
         assert_eq!(ids(&merged), ["a"]);
         assert_eq!(merged[0].created_utc, 2);
     }
@@ -248,6 +279,7 @@ mod tests {
         let funny = root.join("r_funny");
         std::fs::create_dir_all(funny.join("media")).unwrap();
         std::fs::write(funny.join("media/subreddit_icon.png"), b"x").unwrap();
+        std::fs::write(funny.join("media/subreddit_icon.gif.part"), b"x").unwrap();
         std::fs::write(funny.join(INDEX_FILE), b"<html>").unwrap();
         std::fs::write(
             funny.join(ABOUT_FILE),

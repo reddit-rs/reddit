@@ -1,5 +1,12 @@
 # Usage
 
+[Targets](#targets-and-listing-options) · [Media](#media-options) · [Authentication](#authentication) · [Archive layout](#archive-layout) · [Incremental runs](#incremental-runs)
+
+```text
+reddit  pics u/spez  --posts 50 --sort top  --videos --max-size 1344x1792  --offline
+        └─ targets   └─ listing options     └─ media options               └─ viewer
+```
+
 ## Targets and listing options
 
 ```sh
@@ -7,6 +14,13 @@ reddit pics rust u/spez --posts 50 --offline --cookies cookies.txt
 reddit 'https://www.reddit.com/r/rust/top/?t=week' --cookies cookies.txt
 reddit r/rust+golang --sort new --cookies cookies.txt
 ```
+
+| Target                                      | Archives                 | Directory       |
+| ------------------------------------------- | ------------------------ | --------------- |
+| `pics`, `r/pics`                            | A subreddit              | `r_pics`        |
+| `u/spez`, `user/spez`                       | A user's submitted posts | `u_spez`        |
+| `r/rust+golang`                             | Subreddits, combined     | `r_rust+golang` |
+| `https://www.reddit.com/r/rust/top/?t=week` | A URL with its sort/time | `r_rust`        |
 
 Each target gets its own `r_<name>` or `u_<name>` directory. A `+` target combines
 subreddits into one archive. Explicit sort/time flags override URL hints.
@@ -24,6 +38,8 @@ subreddits into one archive. Explicit sort/time flags override URL hints.
 
 Reddit limits listing history. Pagination stops when the listing ends, stops
 adding posts, or reaches the 200-page safety limit.
+
+Progress and warnings are written to stderr, the final summary to stdout.
 
 ## Media options
 
@@ -47,6 +63,15 @@ The size floor uses Reddit's reported dimensions before downloading; unknown
 dimensions are kept. Subreddit art and videos are exempt. GIF/WebP files are not
 converted or resized because they may be animated.
 
+```text
+--min-size 768x1024 (filter)           --max-size 1344x1792 (downscale)
+
+  1200x700  short side 700 < 768         2688x3584 ──► 1344x1792
+            └─► skipped                  4000x1000 ──► 1344x336
+  1024x768  768 ≥ 768, 1024 ≥ 1024        800x600  ──► unchanged
+            └─► kept
+```
+
 Transforms apply only to new downloads. Images already matching the format and
 size remain byte-for-byte unchanged. JPEG conversion flattens transparency onto
 white. Rewritten originals are not retained; use a separate output directory if
@@ -64,15 +89,34 @@ be an inline `name=value; …` string, so a mistyped path is reported instead of
 being sent as a cookie. From exports, only unexpired cookies for `reddit.com` and
 its subdomains are used, including `#HttpOnly_` entries. File-based cookies are
 preferable to inline values, which may enter shell history and process lists.
-Keep exports private and out of version control (`cookies.txt` is ignored).
+
+> [!CAUTION]
+> Cookie exports grant access to your account. Keep them private and out of
+> version control (`cookies.txt` is ignored).
+
 Session cookies are only sent to HTTPS Reddit origins, never to media CDNs or
 linked sites.
+
+```text
+                    ┌─► https://www.reddit.com   cookies sent
+cookies.txt ─► CLI ─┤
+                    └─► i.redd.it, v.redd.it,    no cookies
+                        linked sites
+```
 
 Requests use a Chrome 149 TLS/HTTP2 fingerprint with its matching User-Agent.
 If your cookies come from another browser, pass its User-Agent with
 `--user-agent`. The client adds `over18=1` unless supplied, pauses between
 listing pages, honors `Retry-After` and Reddit's rate-limit headers, and retries
-transient failures with backoff. Private, quarantined, or age-restricted listings
+transient failures with backoff.
+
+| Response                       | Action                                                         |
+| ------------------------------ | -------------------------------------------------------------- |
+| Network error, HTTP 408 or 5xx | Up to 4 attempts, waiting 1, 2, then 4 seconds                 |
+| HTTP 429                       | Same limit, waiting as long as Reddit asks (at most 5 minutes) |
+| Other HTTP errors              | No retry; media tries its fallback URL                         |
+
+Private, quarantined, or age-restricted listings
 still require an account with access. Authentication does not guarantee Reddit
 will accept every request.
 
@@ -102,6 +146,8 @@ actually serves, including resizer `format=` parameters and `--convert`.
 
 ## Incremental runs
 
+![Merging: fetched posts come first with fresh data, older archived posts are kept after them](assets/merge.svg)
+
 Fresh posts retain listing order and updated metadata; older posts remain in the
 archive, newest first. Raw JSON describes only the latest fetch, not the merge.
 `--since` filters incoming posts, not the existing archive.
@@ -113,7 +159,22 @@ use the same replacement strategy. Cached files are
 not rewritten when transform settings change. Downloads are checked against
 their expected format; content of another format is rejected and the fallback
 URL is tried. Permanent HTTP errors are not retried.
-Avoid concurrent writers to the same archive directory.
+
+> [!WARNING]
+> Avoid concurrent writers to the same archive directory.
+
+How each media file is resolved:
+
+```text
+file on disk and not empty? ──yes──► cached, no request
+        │ no
+        ▼
+   original URL ──fails or wrong format──► fallback URL ──fails──► counted as failed
+        │ ok                                    │ ok                (retried next run)
+        └───────────────────┬───────────────────┘
+                            ▼
+              transform ─► write .part ─► rename
+```
 
 The viewer uses local media first, then remote fallbacks. A filtered gallery item
 may be hidden; missing remote files will not work without a connection.

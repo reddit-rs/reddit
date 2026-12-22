@@ -1,9 +1,12 @@
 //! Reddit session cookies from a Netscape `cookies.txt` export or an inline
 //! `k=v; k2=v2` string.
 
-use anyhow::{Context, Result, bail};
+use crate::error::{Error, Result};
+use crate::http;
+use log::warn;
 use std::collections::BTreeMap;
 use std::path::Path;
+use wreq::header::HeaderValue;
 
 /// Session cookies sent to Reddit. Values are validated when parsed, so the
 /// resulting `Cookie` header is always well-formed.
@@ -20,7 +23,7 @@ impl Cookies {
         } else if arg.contains('=') {
             Self::from_header(arg)
         } else {
-            bail!("cookies file not found: {arg}")
+            Err(Error::CookiesNotFound(arg.to_owned()))
         }
     }
 
@@ -28,14 +31,10 @@ impl Cookies {
     /// and its subdomains are kept; `#HttpOnly_` lines (used for session
     /// cookies such as `reddit_session`) are regular entries, not comments.
     pub fn from_file(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("cannot read cookies file {}", path.display()))?;
+        let text = std::fs::read_to_string(path).map_err(Error::io("read", path))?;
         let cookies = Self::from_netscape(&text, chrono::Utc::now().timestamp());
         if cookies.is_empty() {
-            bail!(
-                "no unexpired reddit.com cookies in {}; export them again from a signed-in browser",
-                path.display()
-            );
+            return Err(Error::NoUsableCookies(path.to_owned()));
         }
         Ok(cookies)
     }
@@ -55,13 +54,13 @@ impl Cookies {
             else {
                 continue;
             };
-            let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+            let domain = domain.trim_start_matches('.');
             let expired = expires.parse::<i64>().is_ok_and(|t| t != 0 && t < now);
-            if (domain == "reddit.com" || domain.ends_with(".reddit.com"))
+            if http::is_reddit_host(domain)
                 && !expired
                 && let Err(e) = cookies.insert(name, value)
             {
-                eprintln!("warning: skipping cookie: {e}");
+                warn!("skipping cookie: {e}");
             }
         }
         cookies
@@ -71,9 +70,10 @@ impl Cookies {
     pub fn from_header(header: &str) -> Result<Self> {
         let mut cookies = Self::default();
         for pair in header.split(';').map(str::trim).filter(|p| !p.is_empty()) {
-            let (name, value) = pair
-                .split_once('=')
-                .with_context(|| format!("invalid cookie '{pair}': expected name=value"))?;
+            let (name, value) = pair.split_once('=').ok_or_else(|| Error::InvalidCookie {
+                name: pair.escape_debug().to_string(),
+                reason: "expected name=value",
+            })?;
             cookies.insert(name.trim(), value.trim())?;
         }
         Ok(cookies)
@@ -88,7 +88,10 @@ impl Cookies {
                 .all(|b| b.is_ascii_graphic() && b != b'=' && b != b';');
         let value_ok = value.bytes().all(|b| b.is_ascii_graphic() && b != b';');
         if !name_ok || !value_ok {
-            bail!("invalid characters in cookie '{}'", name.escape_debug());
+            return Err(Error::InvalidCookie {
+                name: name.escape_debug().to_string(),
+                reason: "invalid characters",
+            });
         }
         self.0.insert(name.to_owned(), value.to_owned());
         Ok(())
@@ -125,11 +128,10 @@ impl Cookies {
     }
 
     /// The `Cookie` header marked sensitive; `None` when empty.
-    pub(crate) fn header_value(&self) -> Option<wreq::header::HeaderValue> {
+    pub(crate) fn header_value(&self) -> Option<HeaderValue> {
         self.header().map(|cookie| {
             // `insert` only admits visible ASCII, which is always header-safe.
-            let mut value =
-                wreq::header::HeaderValue::from_str(&cookie).expect("cookies are header-safe");
+            let mut value = HeaderValue::from_str(&cookie).expect("cookies are header-safe");
             value.set_sensitive(true);
             value
         })

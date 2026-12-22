@@ -16,7 +16,8 @@ RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features --locked
 ```
 
 The `cli` feature (default) builds the `reddit` binary; library users can
-disable default features to avoid clap.
+disable default features to avoid the CLI-only dependencies. The library reports
+progress through the `log` facade and never prints.
 
 Tests use generated fixtures and a mock HTTP server; no Reddit credentials or
 live network access are required. A small authenticated smoke test is separate:
@@ -42,30 +43,44 @@ npx --yes prettier@3.9.10 --check npm scripts .github/workflows README.md docs
 actionlint
 ```
 
+## Architecture
+
+![Pipeline: fetch, merge, select, download, transform, view](assets/pipeline.svg)
+
+```text
+ src/bin/reddit ──► pipeline ─┬─► api ────────┬─► http ─► Reddit, media hosts
+ (arguments,        (run)     ├─► media ──────┘   (client, retries)
+  logger)                     ├─► archive ──────► files (atomic writes)
+                              └─► viewer ───────► index.html
+```
+
+`models`, `target`, `cookies` and `error` are shared by these modules.
+
 ## Source layout
 
-| Path                   | Responsibility                                                       |
-| ---------------------- | -------------------------------------------------------------------- |
-| `src/lib.rs`           | Crate documentation and public API re-exports                        |
-| `src/main.rs`          | CLI arguments (`cli` feature), per-target runs, summary              |
-| `src/pipeline.rs`      | `Config`, run orchestration                                          |
-| `src/target.rs`        | Validated targets, name/path/URL parsing, sort/time hints            |
-| `src/cookies.rs`       | Netscape and inline cookie parsing                                   |
-| `src/http.rs`          | Shared browser-emulating HTTP client, retry and rate-limit policy    |
-| `src/client.rs`        | Listing/about API requests and pagination                            |
-| `src/normalize.rs`     | Raw Reddit JSON to models                                            |
-| `src/models.rs`        | Domain types and serialization                                       |
-| `src/manifest.rs`      | Media selection: formats, sizes, gallery limits, planned conversions |
-| `src/download.rs`      | Cached, parallel media downloads with fallbacks and format checks    |
-| `src/transform.rs`     | Still-image conversion and downscaling                               |
-| `src/archive.rs`       | Archive files, atomic writes, incremental merge, archive discovery   |
-| `src/html.rs`          | Viewer rendering; templates live in `src/viewer/`                    |
-| `tests/integration.rs` | Mocked end-to-end tests                                              |
-| `examples/archive.rs`  | Runnable library example                                             |
-| `npm/`                 | Thin native CLI proxy and platform package mapping                   |
-| `scripts/release.mjs`  | Version checks, archives, npm staging, checksums, formula generation |
-| `Formula/reddit.rb`    | Homebrew tap formula, updated automatically after releases           |
-| `.github/workflows/`   | CI, crate publishing, multi-platform Docker publishing               |
+| Path                     | Responsibility                                                                      |
+| ------------------------ | ----------------------------------------------------------------------------------- |
+| `src/lib.rs`             | Crate documentation and public API re-exports                                       |
+| `src/bin/reddit/`        | CLI (`cli` feature): arguments, stderr logger, per-target runs, summary             |
+| `src/pipeline.rs`        | `Config`, run orchestration                                                         |
+| `src/error.rs`           | Typed library errors                                                                |
+| `src/target.rs`          | Validated targets, name/path/URL parsing, sort/time hints                           |
+| `src/cookies.rs`         | Netscape and inline cookie parsing                                                  |
+| `src/http.rs`            | Shared browser-emulating HTTP client, retry and rate-limit policy                   |
+| `src/api/`               | Listing/about requests, pagination, raw JSON to models (`normalize.rs`)             |
+| `src/models/`            | Domain types: formats and assets, listing options, posts                            |
+| `src/media/manifest.rs`  | Media selection: formats, sizes, gallery limits, file names                         |
+| `src/media/download.rs`  | Cached, parallel media downloads with fallbacks and format checks                   |
+| `src/media/transform.rs` | Still-image conversion and downscaling                                              |
+| `src/archive.rs`         | Archive files, atomic writes, incremental merge, archive discovery                  |
+| `src/viewer/`            | Viewer rendering and HTML templates                                                 |
+| `tests/integration/`     | Mocked end-to-end tests (`main.rs`) and their fixtures (`support.rs`)               |
+| `docs/assets/`           | SVG illustrations: self-contained, readable without animation, reduced-motion aware |
+| `examples/archive.rs`    | Runnable library example                                                            |
+| `npm/`                   | Thin native CLI proxy and platform package mapping                                  |
+| `scripts/release.mjs`    | Version checks, archives, npm staging, checksums, formula generation                |
+| `Formula/reddit.rb`      | Homebrew tap formula, updated automatically after releases                          |
+| `.github/workflows/`     | CI, crate publishing, multi-platform Docker publishing                              |
 
 Comments should explain constraints or non-obvious behavior, not repeat the
 code. Record user-visible changes in `CHANGELOG.md`.
@@ -77,6 +92,12 @@ code. Record user-visible changes in `CHANGELOG.md`.
 2. Run the checks above. Inspect `cargo package --list --locked` for secrets or
    generated output. Use `cargo publish --dry-run --locked` to verify the crate.
 3. Commit, create an annotated stable `v<version>` tag, and push the branch and tag.
+
+```text
+tag v* ─► verify versions ─► build and test 6 targets ─► draft GitHub release
+                                                               │
+      crates.io + Docker ◄─ Homebrew formula ◄─ publish release ◄─ npm packages
+```
 
 `release.yml` verifies versions, tests and builds six native targets, and smoke-tests
 the npm proxy on every platform. It assembles checksum-verified assets in a draft

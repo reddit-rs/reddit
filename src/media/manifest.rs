@@ -1,9 +1,16 @@
 //! Decide which files to download for an archive.
 
-use crate::models::{
-    AssetKind, ConvertFormat, ManifestItem, MediaAsset, MediaFormat, Post, Size, SubredditInfo,
-    VideoInfo,
-};
+use crate::models::{ConvertFormat, MediaAsset, MediaFormat, Post, Size, SubredditInfo, VideoInfo};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Directory of downloaded files inside an archive.
+pub(crate) const MEDIA_DIR: &str = "media";
+/// Directory of post media inside [`MEDIA_DIR`].
+const POSTS_DIR: &str = "posts";
+/// File names, without extension, of subreddit art.
+pub(crate) const ICON_STEM: &str = "subreddit_icon";
+const BANNER_STEM: &str = "subreddit_banner";
 
 /// Which media a run downloads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21,12 +28,95 @@ pub struct Selection {
     pub min_size: Option<Size>,
 }
 
+impl Selection {
+    fn includes_videos(&self) -> bool {
+        self.videos || self.formats.iter().any(|format| format.is_video())
+    }
+}
+
 /// The files to download.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Manifest {
     pub items: Vec<ManifestItem>,
     /// Items dropped by [`Selection::min_size`].
     pub skipped_small: usize,
+}
+
+/// The role of a manifest entry; decides its file name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssetKind {
+    /// Subreddit icon (`media/subreddit_icon.*`).
+    Icon,
+    /// Subreddit banner (`media/subreddit_banner.*`).
+    Banner,
+    /// Still image of a non-gallery post (`media/posts/<id>.*`).
+    Image,
+    /// Gallery item (`media/posts/<id>_<index>.*`).
+    Gallery,
+    /// Video (`media/posts/<id>.*` or `<id>_<index>.*` for gallery items).
+    Video,
+}
+
+impl AssetKind {
+    /// Post stills are the only items that size filters and transforms touch.
+    pub fn is_post_still(self) -> bool {
+        matches!(self, Self::Image | Self::Gallery)
+    }
+}
+
+/// One file to download.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ManifestItem {
+    /// Post id; empty for subreddit art.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub post_id: String,
+    pub kind: AssetKind,
+    /// Gallery position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
+    /// Stored format; `None` when it cannot be determined before downloading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<MediaFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+impl ManifestItem {
+    /// A post still that is certainly not animated, and may be rewritten.
+    pub(crate) fn is_static_still(&self) -> bool {
+        self.kind.is_post_still() && self.format.is_some_and(MediaFormat::is_static_image)
+    }
+
+    /// Path relative to the archive directory, e.g. `media/posts/abc_00.jpg`.
+    /// Unknown formats are stored as `.jpg` (`.mp4` for videos).
+    pub fn path(&self) -> PathBuf {
+        let ext = self
+            .format
+            .unwrap_or(match self.kind {
+                AssetKind::Video => MediaFormat::Mp4,
+                _ => MediaFormat::Jpg,
+            })
+            .extension();
+        let id = &self.post_id;
+        let media = PathBuf::from(MEDIA_DIR);
+        match (self.kind, self.index) {
+            (AssetKind::Icon, _) => media.join(format!("{ICON_STEM}.{ext}")),
+            (AssetKind::Banner, _) => media.join(format!("{BANNER_STEM}.{ext}")),
+            (_, Some(index)) => media.join(POSTS_DIR).join(format!("{id}_{index:02}.{ext}")),
+            (_, None) => media.join(POSTS_DIR).join(format!("{id}.{ext}")),
+        }
+    }
+
+    /// [`ManifestItem::path`] with forward slashes, for HTML and JSON.
+    pub fn web_path(&self) -> String {
+        self.path().to_string_lossy().replace('\\', "/")
+    }
 }
 
 /// Build the manifest: subreddit art first, then each post's media in
@@ -37,42 +127,11 @@ pub fn build(
     selection: &Selection,
     convert: Option<ConvertFormat>,
 ) -> Manifest {
-    let videos = selection.videos || selection.formats.iter().any(|f| f.is_video());
     let mut items = Vec::new();
-
-    if selection.subreddit_art
-        && let Some(about) = about
-    {
-        for (kind, url) in [
-            (AssetKind::Icon, &about.icon),
-            (AssetKind::Banner, &about.banner),
-        ] {
-            if let Some(url) = url {
-                items.push(art(kind, url));
-            }
-        }
+    if selection.subreddit_art {
+        items.extend(about.into_iter().flat_map(subreddit_art));
     }
-
-    for post in posts {
-        if post.gallery.is_empty() {
-            if let Some(image) = post_image(post) {
-                items.push(still(&post.id, AssetKind::Image, None, &image));
-            }
-        } else {
-            let limit = selection.gallery_limit.unwrap_or(usize::MAX);
-            for item in post.gallery.iter().take_while(|item| item.index < limit) {
-                if let Some(image) = &item.image {
-                    items.push(still(&post.id, AssetKind::Gallery, Some(item.index), image));
-                }
-                if videos && let Some(video) = &item.video {
-                    items.push(self::video(&post.id, Some(item.index), video));
-                }
-            }
-        }
-        if videos && let Some(video) = &post.video {
-            items.push(self::video(&post.id, None, video));
-        }
-    }
+    items.extend(posts.iter().flat_map(|post| post_media(post, selection)));
 
     // `--formats gif` must never download something else, so items of
     // unknown format are dropped when a selection is given.
@@ -86,16 +145,45 @@ pub fn build(
     let skipped_small = before - items.len();
 
     if let Some(target) = convert.map(MediaFormat::from) {
-        for item in &mut items {
-            if item.kind.is_post_still() && item.format.is_some_and(MediaFormat::is_static_image) {
-                item.format = Some(target);
-            }
+        for item in items.iter_mut().filter(|item| item.is_static_still()) {
+            item.format = Some(target);
         }
     }
     Manifest {
         items,
         skipped_small,
     }
+}
+
+fn subreddit_art(about: &SubredditInfo) -> impl Iterator<Item = ManifestItem> {
+    [
+        (AssetKind::Icon, &about.icon),
+        (AssetKind::Banner, &about.banner),
+    ]
+    .into_iter()
+    .filter_map(|(kind, url)| Some(art(kind, url.as_deref()?)))
+}
+
+fn post_media(post: &Post, selection: &Selection) -> Vec<ManifestItem> {
+    let videos = selection.includes_videos();
+    let mut items = Vec::new();
+    if post.gallery.is_empty() {
+        items.extend(post_image(post).map(|image| still(&post.id, AssetKind::Image, None, &image)));
+    }
+    let limit = selection.gallery_limit.unwrap_or(usize::MAX);
+    for item in post.gallery.iter().take_while(|item| item.index < limit) {
+        let index = Some(item.index);
+        if let Some(image) = &item.image {
+            items.push(still(&post.id, AssetKind::Gallery, index, image));
+        }
+        if videos && let Some(clip) = &item.video {
+            items.push(video(&post.id, index, clip));
+        }
+    }
+    if videos && let Some(clip) = &post.video {
+        items.push(video(&post.id, None, clip));
+    }
+    items
 }
 
 /// Stored format of a URL: a resizer `format=` parameter wins (it is what the
@@ -127,13 +215,7 @@ fn post_image(post: &Post) -> Option<MediaAsset> {
             .thumbnail
             .as_deref()
             .filter(|u| is_still_url(u))
-            .map(|url| MediaAsset {
-                url: url.to_owned(),
-                fallback: None,
-                width: None,
-                height: None,
-                format: None,
-            }),
+            .map(MediaAsset::from_url),
     }
 }
 
@@ -194,7 +276,7 @@ fn large_enough(item: &ManifestItem, min: Size) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize::{self, tests::gallery_json};
+    use crate::api::normalize::{self, tests::gallery_json};
     use serde_json::json;
 
     fn kinds(manifest: &Manifest) -> Vec<AssetKind> {
@@ -413,5 +495,57 @@ mod tests {
         let formats: Vec<_> = manifest.items.iter().map(|i| i.format.unwrap()).collect();
         // art keeps its format; png → jpg; gif/webp may be animated
         assert_eq!(formats, [Png, Jpg, Jpg, Jpg, Gif, Webp, Webm]);
+    }
+
+    fn item(kind: AssetKind, index: Option<usize>, format: Option<MediaFormat>) -> ManifestItem {
+        ManifestItem {
+            post_id: if matches!(kind, AssetKind::Icon | AssetKind::Banner) {
+                String::new()
+            } else {
+                "abc".into()
+            },
+            kind,
+            index,
+            url: String::new(),
+            fallback: None,
+            format,
+            width: None,
+            height: None,
+        }
+    }
+
+    #[test]
+    fn manifest_paths_cover_every_kind() {
+        use MediaFormat::*;
+        for (item, expected) in [
+            (
+                item(AssetKind::Image, None, Some(Jpg)),
+                "media/posts/abc.jpg",
+            ),
+            (
+                item(AssetKind::Gallery, Some(3), Some(Png)),
+                "media/posts/abc_03.png",
+            ),
+            (
+                item(AssetKind::Video, Some(1), Some(Mp4)),
+                "media/posts/abc_01.mp4",
+            ),
+            (
+                item(AssetKind::Video, None, Some(Webm)),
+                "media/posts/abc.webm",
+            ),
+            (
+                item(AssetKind::Icon, None, Some(Png)),
+                "media/subreddit_icon.png",
+            ),
+            (
+                item(AssetKind::Banner, None, Some(Jpg)),
+                "media/subreddit_banner.jpg",
+            ),
+            (item(AssetKind::Image, None, None), "media/posts/abc.jpg"),
+            (item(AssetKind::Video, None, None), "media/posts/abc.mp4"),
+        ] {
+            assert_eq!(item.web_path(), expected);
+        }
     }
 }

@@ -6,7 +6,7 @@
 //! renders the viewer.
 //!
 //! ```no_run
-//! # async fn example() -> anyhow::Result<()> {
+//! # async fn example() -> reddit::Result<()> {
 //! let parsed = reddit::parse_target("https://www.reddit.com/r/rust/top/?t=week")?;
 //! let mut config = reddit::Config::new(parsed.target);
 //! config.sort = parsed.sort.unwrap_or_default();
@@ -18,29 +18,29 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! The library never prints: progress and warnings go through the [`log`]
+//! facade, so install any logger to see them.
 
+mod api;
 mod archive;
-mod client;
 mod cookies;
-mod download;
-mod html;
+mod error;
 mod http;
-mod manifest;
+mod media;
 mod models;
-mod normalize;
 mod pipeline;
 mod target;
-mod transform;
+mod viewer;
 
+pub use api::{MAX_PAGES, PostsMode};
 pub use archive::{AboutFile, PostsFile};
-pub use client::{MAX_PAGES, PostsMode};
 pub use cookies::Cookies;
-pub use download::MediaReport;
-pub use manifest::Selection;
+pub use error::{Error, Result};
+pub use media::{AssetKind, ManifestItem, MediaReport, Selection, TransformOptions};
 pub use models::{
-    AssetKind, ConvertFormat, GalleryItem, GalleryKind, ManifestItem, MediaAsset, MediaFormat,
-    MediaKind, Post, Size, Sort, SubredditInfo, TimeFilter, VideoInfo,
+    ConvertFormat, GalleryItem, GalleryKind, JpegQuality, MediaAsset, MediaFormat, MediaKind, Post,
+    Size, Sort, SubredditInfo, TimeFilter, VideoInfo,
 };
 pub use pipeline::{Config, Summary, run};
 pub use target::{ParsedTarget, Target, TargetKind, parse_target};
-pub use transform::TransformOptions;

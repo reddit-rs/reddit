@@ -1,5 +1,6 @@
 //! Raw Reddit JSON (`t3` posts, `t5` subreddits) → normalized models.
 
+use crate::http::REDDIT_ORIGIN;
 use crate::models::{
     GalleryItem, GalleryKind, MediaAsset, MediaFormat, Post, SubredditInfo, VideoInfo,
 };
@@ -10,7 +11,7 @@ fn string(v: &Value, key: &str) -> Option<String> {
     v.get(key)?.as_str().map(str::to_owned)
 }
 
-fn non_empty(v: &Value, key: &str) -> Option<String> {
+pub(super) fn non_empty(v: &Value, key: &str) -> Option<String> {
     string(v, key).filter(|s| !s.is_empty())
 }
 
@@ -153,7 +154,7 @@ fn gallery(d: &Value, parent: Option<&Value>, media_base: &str) -> Vec<GalleryIt
 }
 
 /// Normalize one raw listing item (the `data` of a `t3` child).
-pub fn post(d: &Value, media_base: &str) -> Post {
+pub(crate) fn post(d: &Value, media_base: &str) -> Post {
     let parent = d.pointer("/crosspost_parent_list/0");
     let created = created_utc(d);
     Post {
@@ -163,7 +164,7 @@ pub fn post(d: &Value, media_base: &str) -> Post {
         author: string(d, "author").unwrap_or_default(),
         subreddit: string(d, "subreddit").unwrap_or_default(),
         permalink: string(d, "permalink")
-            .map(|p| format!("https://www.reddit.com{p}"))
+            .map(|p| format!("{REDDIT_ORIGIN}{p}"))
             .unwrap_or_default(),
         url: url(d, "url"),
         domain: string(d, "domain"),
@@ -194,7 +195,7 @@ pub fn post(d: &Value, media_base: &str) -> Post {
 }
 
 /// Normalize `about.json` (`{kind: "t5", data: {...}}`).
-pub fn subreddit(v: &Value) -> SubredditInfo {
+pub(crate) fn subreddit(v: &Value) -> SubredditInfo {
     let d = v.get("data").unwrap_or(v);
     let created = int(d, "created_utc").filter(|&t| t != 0);
     let first_url = |keys: [&str; 2]| {

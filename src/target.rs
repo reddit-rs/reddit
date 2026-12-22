@@ -1,7 +1,8 @@
 //! Listing targets: validation, parsing and URL hints.
 
+use crate::error::{Error, Result};
+use crate::http::REDDIT_ORIGIN;
 use crate::models::{Sort, TimeFilter};
-use anyhow::{Result, bail};
 use std::fmt;
 
 /// What a target points at.
@@ -27,6 +28,14 @@ impl TargetKind {
             Self::Subreddit => "r",
             Self::User => "u",
         }
+    }
+
+    /// Kind denoted by a path segment (`r`, `u` or `user`).
+    fn from_segment(segment: &str) -> Option<Self> {
+        [Self::Subreddit, Self::User].into_iter().find(|kind| {
+            segment.eq_ignore_ascii_case(kind.prefix())
+                || segment.eq_ignore_ascii_case(kind.api_segment())
+        })
     }
 
     /// Reddit API path segment.
@@ -65,7 +74,13 @@ impl Target {
             }
         };
         if !valid {
-            bail!("invalid {} name: '{name}'", kind.as_str());
+            return Err(Error::InvalidTarget {
+                input: name,
+                reason: match kind {
+                    TargetKind::Subreddit => "not a subreddit name",
+                    TargetKind::User => "not a username",
+                },
+            });
         }
         Ok(Self { kind, name })
     }
@@ -97,6 +112,15 @@ impl Target {
         format!("{}_{}", self.kind.prefix(), self.name)
     }
 
+    /// Inverse of [`Target::dir_name`]; `None` for unrelated directories.
+    pub(crate) fn from_dir_name(dir: &str) -> Option<Self> {
+        let (prefix, name) = dir.split_once('_')?;
+        let kind = [TargetKind::Subreddit, TargetKind::User]
+            .into_iter()
+            .find(|kind| kind.prefix() == prefix)?;
+        Self::new(kind, name).ok()
+    }
+
     /// API path without the `.json` suffix (`/r/rust`, `/user/spez`).
     pub fn api_path(&self) -> String {
         format!("/{}/{}", self.kind.api_segment(), self.name)
@@ -104,7 +128,7 @@ impl Target {
 
     /// Canonical Reddit URL of the listing.
     pub fn url(&self) -> String {
-        format!("https://www.reddit.com{}/", self.api_path())
+        format!("{REDDIT_ORIGIN}{}/", self.api_path())
     }
 }
 
@@ -140,18 +164,19 @@ pub fn parse_target(input: &str) -> Result<ParsedTarget> {
     };
 
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    let (kind, name, rest) = match segments.as_slice() {
-        [] => bail!("no subreddit or user in '{input}'"),
-        [prefix] if is_prefix(prefix) => bail!("missing name in '{input}'"),
-        [prefix, name, rest @ ..] if is_prefix(prefix) => {
-            let kind = if prefix.eq_ignore_ascii_case("r") {
-                TargetKind::Subreddit
-            } else {
-                TargetKind::User
-            };
-            (kind, *name, rest)
+    let missing = |reason| Error::InvalidTarget {
+        input: input.to_owned(),
+        reason,
+    };
+    let (&first, rest) = segments
+        .split_first()
+        .ok_or_else(|| missing("no subreddit or user"))?;
+    let (kind, name, rest) = match TargetKind::from_segment(first) {
+        Some(kind) => {
+            let (&name, rest) = rest.split_first().ok_or_else(|| missing("missing name"))?;
+            (kind, name, rest)
         }
-        [name, rest @ ..] => (TargetKind::Subreddit, *name, rest),
+        None => (TargetKind::Subreddit, first, rest),
     };
     let target = Target::new(kind, name)?;
 
@@ -165,12 +190,6 @@ pub fn parse_target(input: &str) -> Result<ParsedTarget> {
         }
     }
     Ok(ParsedTarget { target, sort, time })
-}
-
-fn is_prefix(segment: &str) -> bool {
-    ["r", "u", "user"]
-        .iter()
-        .any(|prefix| segment.eq_ignore_ascii_case(prefix))
 }
 
 #[cfg(test)]
@@ -259,6 +278,15 @@ mod tests {
         let spez = Target::user("spez").unwrap();
         assert_eq!(spez.to_string(), "u/spez");
         assert_eq!(spez.dir_name(), "u_spez");
+        for target in [&funny, &spez] {
+            assert_eq!(
+                Target::from_dir_name(&target.dir_name()).as_ref(),
+                Some(target)
+            );
+        }
+        for unrelated in ["notes", "r_", "x_funny", "user_spez"] {
+            assert_eq!(Target::from_dir_name(unrelated), None, "{unrelated}");
+        }
         assert_eq!(spez.url(), "https://www.reddit.com/user/spez/");
     }
 }

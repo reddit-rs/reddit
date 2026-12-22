@@ -117,11 +117,11 @@ document.title = DATA.target.display + " — offline archive";
     a.subscribers != null ? "<span><b>" + fmt(a.subscribers) + "</b> members</span>" : "",
     "<span><b>" + DATA.posts.length + "</b> posts saved</span>",
     DATA.target.sort ? "<span>sorted by <b>" + esc(DATA.target.sort) + "</b></span>" : "",
-    DATA.target.fetched_at ? "<span>fetched " + esc(fmtDate(DATA.target.fetched_at)) + "</span>" : "",
+    DATA.target.fetchedAt ? "<span>fetched " + esc(fmtDate(DATA.target.fetchedAt)) + "</span>" : "",
   ].filter(Boolean).join("");
   $("head").innerHTML =
     (banner ? '<div class="banner" id="banner"></div>' : "") +
-    (DATA.target.hub ? '<a class="hub" href="../index.html">&#8592; All archives</a>' : "") +
+    '<a class="hub" href="../index.html">&#8592; All archives</a>' +
     '<div class="headrow">' +
       (icon
         ? '<img class="icon" src="' + esc(icon) + '" alt="">'
