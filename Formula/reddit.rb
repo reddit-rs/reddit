@@ -2,29 +2,29 @@
 class Reddit < Formula
   desc "Archive Reddit listings as JSON and media with an offline viewer"
   homepage "https://github.com/reddit-rs/reddit"
-  version "0.7.0"
+  version "0.7.1"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do
     depends_on macos: :sonoma
     on_arm do
-      url "https://github.com/reddit-rs/reddit/releases/download/v0.7.0/reddit-v0.7.0-aarch64-apple-darwin.tar.gz"
-      sha256 "447535567f7d2075dac4d0597600ece47efd710b316314464e5e2691120bfdd5"
+      url "https://github.com/reddit-rs/reddit/releases/download/v0.7.1/reddit-v0.7.1-aarch64-apple-darwin.tar.gz"
+      sha256 "2c25f0f0b8c8942d61fb23668e401ced823b3ea397d0fa79e0664deb945172ed"
     end
     on_intel do
-      url "https://github.com/reddit-rs/reddit/releases/download/v0.7.0/reddit-v0.7.0-x86_64-apple-darwin.tar.gz"
-      sha256 "df66b7300d628b6caae52c7370ab9a2d2234eb641853beb3d849bfb1147cbc74"
+      url "https://github.com/reddit-rs/reddit/releases/download/v0.7.1/reddit-v0.7.1-x86_64-apple-darwin.tar.gz"
+      sha256 "58428cbaa7802b6aefe09d02b217d45be317b9092c164b54c10d7cf903029a0d"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/reddit-rs/reddit/releases/download/v0.7.0/reddit-v0.7.0-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "670f97fbe30b828ddc0d5046bf29d15407d980c9c1b593adce74148ae52a75db"
+      url "https://github.com/reddit-rs/reddit/releases/download/v0.7.1/reddit-v0.7.1-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "0350f55eab9c024c014f1e1bff33486bc2f1f84337a7ff6325b85f74e7aa19a6"
     end
     on_intel do
-      url "https://github.com/reddit-rs/reddit/releases/download/v0.7.0/reddit-v0.7.0-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "d765592041083010425d98cb3121348e0078dde292c6866ed8b012d3634caa7a"
+      url "https://github.com/reddit-rs/reddit/releases/download/v0.7.1/reddit-v0.7.1-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "ae1cc8623e64b5ab2063b13ba2a93c540734c278687d8fc4ab6ef15787de5049"
     end
   end
 
