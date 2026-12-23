@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 - 2026-12-23
+
+### Changed
+
+- npm packages are published with trusted publishing (GitHub OIDC) instead of a
+  long-lived `NPM_TOKEN`, and the install check waits longer for new versions.
+
 ## 0.7.0 - 2026-12-22
 
 This release restructures the library. The archive format is unchanged.

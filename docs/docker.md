@@ -9,7 +9,7 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   -v "$PWD/output:/data" \
   -v "$PWD/cookies.txt:/cookies.txt:ro" \
-  ghcr.io/reddit-rs/reddit:0.7.0 pics --offline --cookies /cookies.txt
+  ghcr.io/reddit-rs/reddit:0.7.1 pics --offline --cookies /cookies.txt
 ```
 
 ```text

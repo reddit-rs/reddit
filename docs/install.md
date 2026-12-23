@@ -25,7 +25,7 @@ Verify downloads before installing. For example, on Linux:
 
 ```sh
 sha256sum --ignore-missing --check SHA256SUMS
-tar -xzf reddit-v0.7.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf reddit-v0.7.1-x86_64-unknown-linux-gnu.tar.gz
 ./reddit --version
 ```
 
@@ -53,7 +53,7 @@ The original tap in this repository remains available for compatibility.
 npx @rddt/cli --help
 npx @rddt/cli pics --offline --cookies cookies.txt
 # Pin a version for reproducibility:
-npx @rddt/cli@0.7.0 --version
+npx @rddt/cli@0.7.1 --version
 ```
 
 Or install globally with `npm install -g @rddt/cli` and run `reddit`.
